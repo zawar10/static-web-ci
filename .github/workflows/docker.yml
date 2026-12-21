@@ -1,0 +1,35 @@
+name: Docker CI
+
+on:
+  push:
+    branches: [ main ]       # when main changes
+    tags: [ 'v*' ]           # or when a tag like v1.0.0 is pushed
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest   # Docker is already installed here
+
+    env:
+      # image name = docker-hub-username/static-web
+      IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/static-web
+
+    steps:
+      - name: 1. Check out code
+        uses: actions/checkout@v6
+
+      - name: 2. Build Docker image
+        # two tags: latest + the commit SHA
+        run: docker build -t $IMAGE:latest -t $IMAGE:${{ github.sha }} .
+
+      - name: 2b. Add version tag (only when a v* tag is pushed)
+        if: github.ref_type == 'tag'
+        run: docker tag $IMAGE:latest $IMAGE:${{ github.ref_name }}
+
+      - name: 3. Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}   # Variable
+          password: ${{ secrets.DOCKERHUB_TOKEN }}   # Secret
+
+      - name: 4. Push image to Docker Hub
+        run: docker push --all-tags $IMAGE           # every tag we made
