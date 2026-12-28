@@ -1,0 +1,81 @@
+name: CD
+
+# WHEN? After the workflow named "CI" finishes on main
+on:
+  workflow_run:
+    workflows: [ CI ]
+    types: [ completed ]
+    branches: [ main ]
+
+# What this workflow is allowed to do
+permissions:
+  actions: read        # download the artifact from the CI run
+  pages: write         # publish to GitHub Pages
+  id-token: write      # prove to Pages who we are
+
+jobs:
+  staging:
+    # go on only if CI passed, and it was a push (a merge) to main
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    environment: staging
+
+    steps:
+      - name: 1. Get the artifact that CI built
+        uses: actions/download-artifact@v8
+        with:
+          name: website
+          path: site
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: 2. Add the staging settings
+        env:
+          APP_ENV: ${{ vars.APP_ENV }}
+          VERSION: ${{ github.event.workflow_run.head_sha }}
+        run: echo "const APP_ENV = '$APP_ENV', APP_VERSION = '${VERSION:0:7}';" > site/config.js
+
+      - name: 3. Use the staging secret
+        env:
+          API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          if [ -z "$API_KEY" ]; then echo "API_KEY is missing"; exit 1; fi
+          echo "The key is $API_KEY"
+
+      - name: 4. Start the site and test it
+        run: |
+          python3 -m http.server 8080 --directory site &
+          sleep 2
+          curl --fail --silent http://localhost:8080/ | grep "<h1>"
+          curl --fail --silent http://localhost:8080/config.js | grep "staging"
+
+  production:
+    needs: staging             # wait until staging is green
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages       # GitHub's name for our production
+      url: ${{ steps.deploy.outputs.page_url }}
+
+    steps:
+      - name: 1. Get the same artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: website
+          path: site
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: 2. Add the production settings
+        env:
+          APP_ENV: ${{ vars.APP_ENV }}
+          VERSION: ${{ github.event.workflow_run.head_sha }}
+        run: echo "const APP_ENV = '$APP_ENV', APP_VERSION = '${VERSION:0:7}';" > site/config.js
+
+      - name: 3. Pack the site for GitHub Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: 4. Deploy
+        id: deploy
+        uses: actions/deploy-pages@v5
